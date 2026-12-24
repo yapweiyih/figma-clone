@@ -530,4 +530,85 @@ describe('Figma Clone HTTP Server & REST API', () => {
     assert.equal(importedIds.size, 10);
     assert.ok(!importedIds.has('same_native_id_collision_test'));
   });
+
+  it('supports Cloud Run *.run.app same-origin requests while blocking cross-service CSRF and foreign hosts', async () => {
+    const crTmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'openfig-cr-test-'));
+    const crServer = createAppServer({
+      dataDir: crTmpDir,
+      trustCloudRun: true,
+      allowedHosts: 'design.example.com',
+    });
+    await new Promise((resolve) => crServer.listen(0, '127.0.0.1', resolve));
+    const crPort = crServer.address().port;
+
+    const sendReq = (method, reqPath, headers, body = null) =>
+      new Promise((resolve, reject) => {
+        const rq = http.request(
+          { host: '127.0.0.1', port: crPort, method, path: reqPath, headers },
+          (r) => {
+            const chunks = [];
+            r.on('data', (c) => chunks.push(c));
+            r.on('end', () =>
+              resolve({ status: r.statusCode, body: Buffer.concat(chunks).toString('utf8') })
+            );
+          }
+        );
+        rq.on('error', reject);
+        if (body) rq.write(body);
+        rq.end();
+      });
+
+    try {
+      const healthOk = await sendReq('GET', '/api/health', {
+        host: 'openfig-abc123-uc.a.run.app',
+      });
+      assert.equal(healthOk.status, 200);
+
+      const sameOriginPost = await sendReq(
+        'POST',
+        '/api/files',
+        {
+          host: 'openfig-abc123-uc.a.run.app',
+          origin: 'https://openfig-abc123-uc.a.run.app',
+          'content-type': 'application/json',
+        },
+        JSON.stringify({ name: 'Cloud Run File' })
+      );
+      assert.equal(sameOriginPost.status, 201);
+
+      const customHostPost = await sendReq(
+        'POST',
+        '/api/files',
+        {
+          host: 'design.example.com',
+          origin: 'https://design.example.com',
+          'content-type': 'application/json',
+        },
+        JSON.stringify({ name: 'Custom Host File' })
+      );
+      assert.equal(customHostPost.status, 201);
+
+      // Cross-Cloud-Run-service CSRF must be blocked (different *.run.app origin)
+      const crossRunApp = await sendReq(
+        'POST',
+        '/api/files',
+        {
+          host: 'openfig-abc123-uc.a.run.app',
+          origin: 'https://attacker-xyz.a.run.app',
+          'content-type': 'application/json',
+        },
+        JSON.stringify({ name: 'CSRF' })
+      );
+      assert.equal(crossRunApp.status, 403);
+
+      // Unlisted foreign host must be blocked
+      const foreignHost = await sendReq('GET', '/api/health', {
+        host: 'evil.example.net',
+      });
+      assert.equal(foreignHost.status, 403);
+    } finally {
+      await new Promise((resolve) => crServer.close(resolve));
+      await fs.rm(crTmpDir, { recursive: true, force: true });
+    }
+  });
 });

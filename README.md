@@ -18,6 +18,23 @@ Run the full test suite:
 node --test tests/*.test.js
 ```
 
+## Deploy to Google Cloud Run
+
+The repository includes a Node.js 24 `Dockerfile` and automatic Cloud Run support (`K_SERVICE` binds `0.0.0.0:$PORT`, stores temporary files under `/tmp/openfig-data`, and enforces strict same-origin `*.run.app` CSRF checks).
+
+```bash
+gcloud run deploy openfig \
+  --source=. \
+  --project="<YOUR_PROJECT_ID>" \
+  --region="us-central1" \
+  --no-allow-unauthenticated \
+  --quiet
+```
+
+- **Authentication**: Keep `--no-allow-unauthenticated` (or enable `--iap`) for private access, since OpenFig does not include built-in user login. Use `--no-invoker-iam-check` only if you intentionally want a public URL anyone can access.
+- **Persistence**: Cloud Run's `/tmp` filesystem is ephemeral across cold starts; browser `localStorage` keeps edits on each device, or set `DATA_DIR` to a mounted Cloud Storage volume (`--add-volume` / `--add-volume-mount`) for durable server storage.
+- **Custom domains**: Set `ALLOWED_HOSTS=your-domain.example.com` when mapping a custom domain.
+
 ## Features
 
 - **Workspace Home**: Browse, search, rename, duplicate, delete, and live-preview files, start from rich templates (**Mobile App UI**, **Analytics Dashboard**, **Design System**), or drag-and-drop `.fig`, `.json`, and `.svg` files.

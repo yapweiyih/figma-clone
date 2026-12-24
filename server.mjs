@@ -93,24 +93,47 @@ function decodeHeaderFilename(raw) {
   }
 }
 
+const CLOUD_RUN_HOST_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:run\.app|cloud\.run)$/;
+
+function parseAllowedHosts(raw) {
+  if (!raw) return new Set();
+  const list = Array.isArray(raw) ? raw : String(raw).split(',');
+  return new Set(
+    list
+      .map((s) => String(s || '').trim().toLowerCase().replace(/^\[|\]$/g, ''))
+      .filter(Boolean)
+  );
+}
+
 function isLocalHostname(hostname) {
   const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
   const envHost = (process.env.HOST || '').toLowerCase().replace(/^\[|\]$/g, '');
+  const nonWildcardEnvHost =
+    envHost && envHost !== '0.0.0.0' && envHost !== '::' ? envHost : '';
   return (
     h === 'localhost' ||
     h === '127.0.0.1' ||
     h === '::1' ||
-    (envHost && h === envHost)
+    (nonWildcardEnvHost && h === nonWildcardEnvHost)
   );
 }
 
-function checkHostAndOrigin(req, method) {
+function isAllowedHostname(hostname, { trustCloudRun = false, allowedHosts = new Set() } = {}) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return false;
+  if (isLocalHostname(h)) return true;
+  if (allowedHosts.has(h)) return true;
+  if (trustCloudRun && CLOUD_RUN_HOST_RE.test(h)) return true;
+  return false;
+}
+
+function checkHostAndOrigin(req, method, hostOpts = {}) {
   const hostHeader = req.headers.host;
   let parsedHost = null;
   if (hostHeader) {
     try {
       parsedHost = new URL(`http://${hostHeader}`);
-      if (!isLocalHostname(parsedHost.hostname)) {
+      if (!isAllowedHostname(parsedHost.hostname, hostOpts)) {
         return { ok: false, status: 403, message: 'Forbidden host' };
       }
     } catch {
@@ -128,11 +151,20 @@ function checkHostAndOrigin(req, method) {
     if (originHeader) {
       try {
         const originUrl = new URL(originHeader);
-        if (!isLocalHostname(originUrl.hostname)) {
+        if (!isAllowedHostname(originUrl.hostname, hostOpts)) {
           return { ok: false, status: 403, message: 'Cross-origin request forbidden' };
         }
-        if (parsedHost && originUrl.port !== parsedHost.port) {
-          return { ok: false, status: 403, message: 'Cross-origin port mismatch' };
+        if (parsedHost) {
+          const bothLocal =
+            isLocalHostname(originUrl.hostname) && isLocalHostname(parsedHost.hostname);
+          const sameHost =
+            originUrl.hostname.toLowerCase() === parsedHost.hostname.toLowerCase();
+          if (!bothLocal && !sameHost) {
+            return { ok: false, status: 403, message: 'Cross-origin host mismatch' };
+          }
+          if (originUrl.port !== parsedHost.port) {
+            return { ok: false, status: 403, message: 'Cross-origin port mismatch' };
+          }
         }
       } catch {
         return { ok: false, status: 403, message: 'Invalid Origin header' };
@@ -372,8 +404,16 @@ async function serveStaticFile(res, baseDir, relPath) {
   }
 }
 
-export function createAppServer({ dataDir = DEFAULT_DATA_DIR } = {}) {
+export function createAppServer({
+  dataDir = DEFAULT_DATA_DIR,
+  trustCloudRun = Boolean(process.env.K_SERVICE),
+  allowedHosts = process.env.ALLOWED_HOSTS,
+} = {}) {
   const resolvedDataDir = path.resolve(dataDir);
+  const hostOpts = {
+    trustCloudRun: Boolean(trustCloudRun),
+    allowedHosts: parseAllowedHosts(allowedHosts),
+  };
   const fileLocks = new Map();
 
   function withFileLock(id, fn) {
@@ -392,7 +432,7 @@ export function createAppServer({ dataDir = DEFAULT_DATA_DIR } = {}) {
   const server = http.createServer(async (req, res) => {
     try {
       const method = (req.method || 'GET').toUpperCase();
-      const originCheck = checkHostAndOrigin(req, method);
+      const originCheck = checkHostAndOrigin(req, method, hostOpts);
       if (!originCheck.ok) {
         sendError(res, originCheck.status, originCheck.message);
         return;
@@ -769,9 +809,11 @@ const isMain =
   path.resolve(process.argv[1]) === path.resolve(__filename);
 
 if (isMain) {
-  const port = Number(process.env.PORT) || 4173;
-  const host = process.env.HOST || '127.0.0.1';
-  const dataDir = process.env.DATA_DIR || DEFAULT_DATA_DIR;
+  const isCloudRun = Boolean(process.env.K_SERVICE);
+  const port = Number(process.env.PORT) || (isCloudRun ? 8080 : 4173);
+  const host = process.env.HOST || (isCloudRun ? '0.0.0.0' : '127.0.0.1');
+  const dataDir =
+    process.env.DATA_DIR || (isCloudRun ? '/tmp/openfig-data' : DEFAULT_DATA_DIR);
   const server = createAppServer({ dataDir });
   server.listen(port, host, () => {
     console.log(`OpenFig Studio running at http://${host}:${port}`);
