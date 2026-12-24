@@ -1,0 +1,50 @@
+# OpenFig — Free `.fig` Design Studio
+
+A zero-dependency, offline-first vector design editor and `.fig` / `.json` / `.svg` workspace running directly on Node.js v24 and standard browser APIs (HTML5 Canvas 2D, Web Compression Streams, ES Modules).
+
+## Quick Start
+
+```bash
+npm start
+# or
+node server.mjs
+```
+
+Open [http://127.0.0.1:4173](http://127.0.0.1:4173) in your browser. Set `PORT=<number>`, `HOST=<addr>`, or `DATA_DIR=<path>` to customize binding and storage.
+
+Run the full test suite:
+
+```bash
+node --test tests/*.test.js
+```
+
+## Features
+
+- **Workspace Home**: Browse, search, rename, duplicate, delete, and live-preview files, start from rich templates (**Mobile App UI**, **Analytics Dashboard**, **Design System**), or drag-and-drop `.fig`, `.json`, and `.svg` files.
+- **Infinite Canvas Editor**: HiDPI pan/zoom viewport, pixel grid, pixel rulers with selection highlights, smart alignment snap guides with distance badges, frames with `clipsContent` and Auto Layout (`HORIZONTAL`/`VERTICAL` + alignment), groups, rectangles (per-corner radius), ellipses, lines, arrows, polygons, stars, bezier vector paths, inline rich text editing, and image layers.
+- **Inspector & Styles**: Align/distribute toolbar, numeric & scrubbable geometry inputs, constraints & Auto Layout controls, multi-fill solid/linear/radial gradient editor with interactive HSV/hex/alpha color picker and fill opacity, strokes (`CENTER`/`INSIDE`/`OUTSIDE` + dash), effects (`DROP_SHADOW`, `INNER_SHADOW`, `LAYER_BLUR`, `BACKGROUND_BLUR`), typography controls, export panel (PNG 1x/2x/3x, SVG, JSON, `.fig`), and live CSS Inspect tab.
+- **Offline-Resilient Persistence**: Serialized per-file persistence with revision conflict checks to `data/files/`, plus dirty-tracked `localStorage` fallback and reconnect sync.
+
+## Keyboard Shortcuts
+
+| Action | Shortcut |
+| --- | --- |
+| Move / Scale | `V` / `K` |
+| Frame / Rectangle / Ellipse | `F` / `R` / `O` |
+| Line / Arrow | `L` / `Shift+L` |
+| Pen / Text / Hand / Comment | `P` / `T` / `H` / `C` |
+| Pan Canvas | `Space + Drag` or Middle Mouse |
+| Zoom In / Out | `Ctrl/Cmd + =` / `Ctrl/Cmd + -` or `Ctrl/Cmd + Wheel` |
+| Zoom 100% / Fit / Selection | `Shift+0` / `Shift+1` / `Shift+2` |
+| Undo / Redo | `Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z` |
+| Copy / Paste / Duplicate | `Ctrl/Cmd+C` / `Ctrl/Cmd+V` / `Ctrl/Cmd+D` |
+| Group / Ungroup | `Ctrl/Cmd+G` / `Ctrl/Cmd+Shift+G` |
+| Bring Forward / Send Backward | `]` / `[` |
+| Nudge 1px / 10px | Arrow keys / `Shift + Arrow` |
+| Edit Selected Text | `Enter` |
+| Toggle Shortcuts Modal | `?` |
+
+## `.fig` Import & Export Notes
+
+- **`.fig` Import**: Parses `.fig` ZIP archives (`canvas.fig` Kiwi binary schema + message decoder, `meta.json`, `images/*`, and validated `figclone.json` sidecars), raw `fig-kiwi` binaries, Figma REST/native `.json`, and standalone `.svg` documents. Corrupt or unreadable binaries fail cleanly with descriptive errors.
+- **`.fig` Export**: Exports valid `.fig` archives containing `meta.json`, `canvas.fig` (`fig-kiwi`), `figclone.json` for lossless round-tripping, and `thumbnail.png`, alongside standalone `.svg`, `.json`, and `@1x`/`@2x`/`@3x` `.png` exports.

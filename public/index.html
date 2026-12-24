@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenFig — Free .fig Design Editor</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563EB'/%3E%3Cpath d='M9 10H23M9 22H23M11 7V25M21 7V25' stroke='%23FFFFFF' stroke-width='2.4' stroke-linecap='round'/%3E%3Crect x='13' y='12' width='6' height='8' rx='1' fill='%23FFFFFF' fill-opacity='0.9'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles/tokens.css" />
+  <link rel="stylesheet" href="/styles/app.css" />
+</head>
+<body>
+  <div id="home-view" class="home-view"></div>
+
+  <div id="editor-view" class="editor-view hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btn-home" class="icon-btn" title="Back to files" aria-label="Back to files">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <path d="M2.5 7L8 2.5L13.5 7V13.5H9.5V9.5H6.5V13.5H2.5V7Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
+          </svg>
+        </button>
+
+        <div class="menu-anchor">
+          <button id="btn-file-menu" class="tool-btn" title="File &amp; View Menu">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+              <path d="M2.5 4H13.5M2.5 8H13.5M2.5 12H13.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+            </svg>
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+              <path d="M2.5 3.8L5 6.3L7.5 3.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+            </svg>
+          </button>
+          <div id="file-menu" class="dropdown-menu hidden">
+            <button class="menu-item" data-file-action="new">
+              <span class="menu-item-left">New design file</span>
+            </button>
+            <button class="menu-item" data-file-action="import">
+              <span class="menu-item-left">Import .fig / .json / .svg...</span>
+            </button>
+            <div class="menu-sep"></div>
+            <button class="menu-item" data-file-action="export-fig">
+              <span class="menu-item-left">Save local copy (.fig)</span>
+            </button>
+            <button class="menu-item" data-file-action="export-svg">
+              <span class="menu-item-left">Export page as SVG</span>
+            </button>
+            <button class="menu-item" data-file-action="export-png">
+              <span class="menu-item-left">Export page as PNG (2x)</span>
+            </button>
+            <button class="menu-item" data-file-action="export-json">
+              <span class="menu-item-left">Export document JSON</span>
+            </button>
+            <div class="menu-sep"></div>
+            <button class="menu-item" data-file-action="toggle-grid">
+              <span class="menu-item-left">Show pixel grid</span>
+              <span id="menu-grid-check" class="menu-shortcut">Ctrl+'</span>
+            </button>
+            <button class="menu-item" data-file-action="toggle-rulers">
+              <span class="menu-item-left">Show rulers</span>
+              <span id="menu-rulers-check" class="menu-shortcut">Shift+R</span>
+            </button>
+            <button class="menu-item" data-file-action="toggle-theme">
+              <span class="menu-item-left">Toggle light / dark theme</span>
+            </button>
+            <div class="menu-sep"></div>
+            <button class="menu-item" data-file-action="shortcuts">
+              <span class="menu-item-left">Keyboard shortcuts</span>
+              <span class="menu-shortcut">?</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="toolbar-divider"></div>
+
+        <div class="tool-group" id="toolbar-tools">
+          <button class="tool-btn active" data-tool="SELECT" title="Move (V)">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+              <path d="M3.5 2.2L12.5 8.2L8.2 9.2L6.3 13.5L3.5 2.2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <button class="tool-btn" data-tool="SCALE" title="Scale (K)">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+              <path d="M3 13L13 3M13 3H8.5M13 3V7.5M3 13H7.5M3 13V8.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <button class="tool-btn" data-tool="FRAME" title="Frame (F)">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+              <path d="M5 2V14M11 2V14M2 5H14M2 11H14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+            </svg>
+          </button>
+
+          <div class="menu-anchor tool-split">
+            <button id="btn-shape-tool" class="tool-btn" data-tool="RECTANGLE" title="Rectangle (R)">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+                <rect x="2.8" y="2.8" width="10.4" height="10.4" rx="1.2" stroke="currentColor" stroke-width="1.3"/>
+              </svg>
+            </button>
+            <button id="btn-shape-menu" class="tool-caret-btn" title="Shape tools">
+              <svg width="8" height="8" viewBox="0 0 10 10" fill="none">
+                <path d="M2.5 3.8L5 6.3L7.5 3.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+              </svg>
+            </button>
+            <div id="shape-menu" class="dropdown-menu hidden">
+              <button class="menu-item" data-shape-tool="RECTANGLE">
+                <span class="menu-item-left">Rectangle</span>
+                <span class="menu-shortcut">R</span>
+              </button>
+              <button class="menu-item" data-shape-tool="LINE">
+                <span class="menu-item-left">Line</span>
+                <span class="menu-shortcut">L</span>
+              </button>
+              <button class="menu-item" data-shape-tool="ARROW">
+                <span class="menu-item-left">Arrow</span>
+                <span class="menu-shortcut">Shift+L</span>
+              </button>
+              <button class="menu-item" data-shape-tool="ELLIPSE">
+                <span class="menu-item-left">Ellipse</span>
+                <span class="menu-shortcut">O</span>
+              </button>
+              <button class="menu-item" data-shape-tool="POLYGON">
+                <span class="menu-item-left">Polygon</span>
+              </button>
+              <button class="menu-item" data-shape-tool="STAR">
+                <span class="menu-item-left">Star</span>
+              </button>
+              <div class="menu-sep"></div>
+              <button class="menu-item" data-shape-tool="IMAGE">
+                <span class="menu-item-left">Place image...</span>
+              </button>
+            </div>
+          </div>
+
+          <button class="tool-btn" data-tool="PEN" title="Pen (P)">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+              <path d="M9.5 2.5L13.5 6.5L6.5 13.5L2.5 13.5L2.5 9.5L9.5 2.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
+              <path d="M8 4L12 8" stroke="currentColor" stroke-width="1.2"/>
+            </svg>
+          </button>
+          <button class="tool-btn" data-tool="TEXT" title="Text (T)">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+              <path d="M3 3.5H13M8 3.5V13M5.5 13H10.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+            </svg>
+          </button>
+          <button class="tool-btn" data-tool="HAND" title="Hand tool (H)">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+              <path d="M5 8V3.5a1 1 0 0 1 2 0V7M7 7V2.5a1 1 0 0 1 2 0V7M9 7V3.5a1 1 0 0 1 2 0V8.5M11 6.5a1 1 0 0 1 2 0V10a4 4 0 0 1-4 4H7.5a4 4 0 0 1-3.4-1.9L2.8 9.8a1 1 0 0 1 1.7-1.1L5 9.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <button class="tool-btn" data-tool="COMMENT" title="Add comment (C)">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+              <path d="M3 3.5H13V10.5H6.5L3.5 13V10.5H3V3.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="topbar-center">
+        <input id="doc-title-input" class="doc-title-input" type="text" value="Untitled" aria-label="Document title" />
+        <span id="save-badge" class="save-badge">Saved</span>
+      </div>
+
+      <div class="topbar-right">
+        <button id="btn-undo" class="icon-btn" title="Undo (Ctrl/Cmd+Z)" disabled>
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+            <path d="M5.5 4L2.5 7L5.5 10M3 7H9.5C11.7 7 13.5 8.5 13.5 10.5C13.5 12.2 12 13.5 10 13.5H7.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <button id="btn-redo" class="icon-btn" title="Redo (Ctrl/Cmd+Shift+Z)" disabled>
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+            <path d="M10.5 4L13.5 7L10.5 10M13 7H6.5C4.3 7 2.5 8.5 2.5 10.5C2.5 12.2 4 13.5 6 13.5H8.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+
+        <div class="toolbar-divider"></div>
+
+        <button id="btn-present" class="present-btn" title="Present design preview">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+            <path d="M3 2.2L10 6L3 9.8V2.2Z" fill="currentColor"/>
+          </svg>
+          <span>Present</span>
+        </button>
+
+        <div class="menu-anchor">
+          <button id="btn-zoom-menu" class="zoom-btn tabular" title="Zoom options">
+            <span id="zoom-label">100%</span>
+            <svg width="8" height="8" viewBox="0 0 10 10" fill="none">
+              <path d="M2.5 3.8L5 6.3L7.5 3.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+            </svg>
+          </button>
+          <div id="zoom-menu" class="dropdown-menu align-right hidden">
+            <button class="menu-item" data-zoom-action="in">
+              <span class="menu-item-left">Zoom in</span>
+              <span class="menu-shortcut">Ctrl+=</span>
+            </button>
+            <button class="menu-item" data-zoom-action="out">
+              <span class="menu-item-left">Zoom out</span>
+              <span class="menu-shortcut">Ctrl+-</span>
+            </button>
+            <button class="menu-item" data-zoom-action="100">
+              <span class="menu-item-left">Zoom to 100%</span>
+              <span class="menu-shortcut">Shift+0</span>
+            </button>
+            <button class="menu-item" data-zoom-action="fit">
+              <span class="menu-item-left">Zoom to fit</span>
+              <span class="menu-shortcut">Shift+1</span>
+            </button>
+            <button class="menu-item" data-zoom-action="selection">
+              <span class="menu-item-left">Zoom to selection</span>
+              <span class="menu-shortcut">Shift+2</span>
+            </button>
+            <div class="menu-sep"></div>
+            <button class="menu-item" data-zoom-action="grid">
+              <span class="menu-item-left">Toggle pixel grid</span>
+            </button>
+            <button class="menu-item" data-zoom-action="rulers">
+              <span class="menu-item-left">Toggle rulers</span>
+            </button>
+          </div>
+        </div>
+
+        <button id="btn-theme-toggle" class="icon-btn" title="Toggle light / dark theme">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+            <circle cx="8" cy="8" r="3.2" stroke="currentColor" stroke-width="1.3"/>
+            <path d="M8 1.5V3M8 13V14.5M1.5 8H3M13 8H14.5M3.4 3.4L4.5 4.5M11.5 11.5L12.6 12.6M12.6 3.4L11.5 4.5M4.5 11.5L3.4 12.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+          </svg>
+        </button>
+
+        <button id="btn-shortcuts" class="icon-btn" title="Keyboard shortcuts (?)">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+            <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.3"/>
+            <path d="M6.3 6.2A1.8 1.8 0 0 1 9.7 6.8C9.7 7.8 8 8.1 8 9.2M8 11.4V11.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace-body">
+      <aside class="left-sidebar">
+        <div class="pages-section">
+          <div class="panel-header">
+            <span>Pages</span>
+            <button id="btn-add-page" class="icon-btn" title="Add page" aria-label="Add page">
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+                <path d="M6 2.5V9.5M2.5 6H9.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
+          <div id="pages-list" class="pages-list"></div>
+        </div>
+        <div class="layers-section">
+          <div class="panel-header">
+            <span>Layers</span>
+          </div>
+          <div id="layers-tree" class="layers-tree"></div>
+        </div>
+      </aside>
+
+      <main class="canvas-stage">
+        <div id="conflict-banner" class="conflict-banner hidden" role="alert">
+          <span id="conflict-banner-msg">This file was updated elsewhere. "Keep mine" overwrites the remote copy:</span>
+          <div class="conflict-banner-actions">
+            <button id="btn-conflict-keep" type="button" class="btn btn-primary" style="height:24px;padding:0 10px;">Keep mine</button>
+            <button id="btn-conflict-load" type="button" class="btn btn-secondary" style="height:24px;padding:0 10px;">Load latest</button>
+            <button id="btn-conflict-copy" type="button" class="btn btn-secondary" style="height:24px;padding:0 10px;">Save as copy</button>
+          </div>
+        </div>
+        <div id="canvas-container" class="canvas-container">
+          <canvas id="editor-canvas"></canvas>
+          <textarea id="text-edit-overlay" class="text-edit-overlay hidden" spellcheck="false"></textarea>
+          <div id="comment-popover" class="comment-popover hidden"></div>
+        </div>
+        <footer class="status-bar">
+          <div class="status-left">
+            <span id="status-coords" class="tabular">X: 0  Y: 0</span>
+            <span id="status-selection">No selection</span>
+          </div>
+          <div class="status-right">
+            <span id="status-hint">V: Move · F: Frame · R: Rect · T: Text · Space+Drag: Pan</span>
+            <button id="btn-status-shortcuts" class="btn-ghost" style="padding:0 4px;height:18px;">?</button>
+          </div>
+        </footer>
+      </main>
+
+      <aside class="right-inspector">
+        <div class="inspector-tabs">
+          <button class="inspector-tab active" data-inspector-tab="design">Design</button>
+          <button class="inspector-tab" data-inspector-tab="inspect">Inspect</button>
+        </div>
+        <div id="inspector-body" class="inspector-body"></div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Hidden file inputs for imports & Place Image -->
+  <input id="file-import-input" type="file" accept=".fig,.json,.svg" class="hidden" />
+  <input id="image-upload-input" type="file" accept="image/*" class="hidden" />
+
+  <!-- Modals -->
+  <div id="shortcuts-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span>Keyboard Shortcuts</span>
+        <button id="btn-close-shortcuts" class="icon-btn" aria-label="Close">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+            <path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="shortcuts-grid">
+          <div class="shortcut-row"><span>Move tool</span><kbd class="kbd">V</kbd></div>
+          <div class="shortcut-row"><span>Scale tool</span><kbd class="kbd">K</kbd></div>
+          <div class="shortcut-row"><span>Frame tool</span><kbd class="kbd">F</kbd></div>
+          <div class="shortcut-row"><span>Rectangle</span><kbd class="kbd">R</kbd></div>
+          <div class="shortcut-row"><span>Ellipse</span><kbd class="kbd">O</kbd></div>
+          <div class="shortcut-row"><span>Line / Arrow</span><kbd class="kbd">L / Shift+L</kbd></div>
+          <div class="shortcut-row"><span>Pen tool</span><kbd class="kbd">P</kbd></div>
+          <div class="shortcut-row"><span>Text tool</span><kbd class="kbd">T</kbd></div>
+          <div class="shortcut-row"><span>Hand / Pan</span><kbd class="kbd">H / Space+Drag</kbd></div>
+          <div class="shortcut-row"><span>Comment tool</span><kbd class="kbd">C</kbd></div>
+          <div class="shortcut-row"><span>Undo / Redo</span><kbd class="kbd">Ctrl+Z / Ctrl+Shift+Z</kbd></div>
+          <div class="shortcut-row"><span>Copy / Paste / Duplicate</span><kbd class="kbd">Ctrl+C / V / D</kbd></div>
+          <div class="shortcut-row"><span>Group / Ungroup</span><kbd class="kbd">Ctrl+G / Ctrl+Shift+G</kbd></div>
+          <div class="shortcut-row"><span>Bring Forward / Back</span><kbd class="kbd">] / [</kbd></div>
+          <div class="shortcut-row"><span>Zoom 100% / Fit / Sel</span><kbd class="kbd">Shift+0 / 1 / 2</kbd></div>
+          <div class="shortcut-row"><span>Nudge 1px / 10px</span><kbd class="kbd">Arrows / Shift+Arrows</kbd></div>
+          <div class="shortcut-row"><span>Edit Selected Text</span><kbd class="kbd">Enter</kbd></div>
+          <div class="shortcut-row"><span>Delete selected</span><kbd class="kbd">Backspace / Del</kbd></div>
+          <div class="shortcut-row"><span>Deep select child</span><kbd class="kbd">Ctrl/Cmd+Click</kbd></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="present-modal" class="present-modal hidden">
+    <div class="present-bar">
+      <div style="display:flex;align-items:center;gap:12px;">
+        <strong id="present-title">Preview</strong>
+        <span id="present-frame-label" style="color:#a0a0a0;font-size:11px;"></span>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <button id="present-prev" class="btn btn-secondary" style="height:26px;padding:0 10px;">Prev</button>
+        <button id="present-next" class="btn btn-secondary" style="height:26px;padding:0 10px;">Next</button>
+        <button id="present-close" class="btn btn-primary" style="height:26px;padding:0 10px;">Close</button>
+      </div>
+    </div>
+    <div id="present-stage" class="present-stage"></div>
+  </div>
+
+  <div id="toast-stack" class="toast-stack"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

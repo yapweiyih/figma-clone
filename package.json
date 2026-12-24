@@ -1,0 +1,14 @@
+{
+  "name": "figma-clone",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency local Figma-compatible vector design editor and .fig/.json/.svg workspace",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

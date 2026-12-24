@@ -1,0 +1,101 @@
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg-canvas: #16181d;
+  --bg-panel: #1f222a;
+  --bg-elevated: #2a2f3a;
+  --bg-hover: #323846;
+  --bg-active: #3b4252;
+  --bg-input: #2a2f3a;
+  --bg-input-hover: #323846;
+  --bg-toolbar: #1f222a;
+  --bg-home: #16181d;
+  --bg-card: #1f222a;
+  --bg-card-preview: #121418;
+
+  --border-hairline: #323846;
+  --border-subtle: #282d38;
+  --border-strong: #464e60;
+
+  --text-primary: #f8fafc;
+  --text-secondary: #b6c0d0;
+  --text-muted: #8e99ad;
+  --text-on-accent: #ffffff;
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-text: #60a5fa;
+  --accent-subtle: rgba(37, 99, 235, 0.16);
+  --accent-selected: rgba(37, 99, 235, 0.24);
+
+  --danger: #f24822;
+  --danger-text: #f87171;
+  --danger-subtle: rgba(242, 72, 34, 0.16);
+  --success: #14ae5c;
+  --warning: #ffcd29;
+
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.28);
+
+  --checker-a: #343a46;
+  --checker-b: #242832;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+
+  --bg-canvas: #f3f5f8;
+  --bg-panel: #ffffff;
+  --bg-elevated: #eff2f6;
+  --bg-hover: #e5e9f0;
+  --bg-active: #dce2ec;
+  --bg-input: #f1f4f8;
+  --bg-input-hover: #e6ebf2;
+  --bg-toolbar: #ffffff;
+  --bg-home: #f3f5f8;
+  --bg-card: #ffffff;
+  --bg-card-preview: #e9edf3;
+
+  --border-hairline: #dfe4ec;
+  --border-subtle: #e9edf3;
+  --border-strong: #c7d0dd;
+
+  --text-primary: #111827;
+  --text-secondary: #4b5563;
+  --text-muted: #6b7280;
+  --text-on-accent: #ffffff;
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-text: #1d4ed8;
+  --accent-subtle: rgba(37, 99, 235, 0.12);
+  --accent-selected: rgba(37, 99, 235, 0.18);
+
+  --danger: #dc2626;
+  --danger-text: #dc2626;
+  --danger-subtle: rgba(220, 38, 38, 0.12);
+  --success: #0d8a47;
+  --warning: #d97706;
+
+  --shadow-popover: 0 8px 24px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.08);
+  --shadow-card: 0 2px 8px rgba(15, 23, 42, 0.08);
+
+  --checker-a: #e2e8f0;
+  --checker-b: #ffffff;
+}
+
+:root {
+  --font-sans: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
+
+  --toolbar-height: 48px;
+  --sidebar-width: 240px;
+  --inspector-width: 264px;
+  --statusbar-height: 24px;
+
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+}
