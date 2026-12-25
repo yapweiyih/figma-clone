@@ -72,7 +72,13 @@ function sendError(res, statusCode, message, extra = {}, extraHeaders = {}) {
 }
 
 function isValidFileId(id) {
-  return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
+  return (
+    typeof id === 'string' &&
+    /^[a-zA-Z0-9_-]{1,128}$/.test(id) &&
+    id !== '__proto__' &&
+    id !== 'constructor' &&
+    id !== 'prototype'
+  );
 }
 
 function safeHeaderFilename(name, fallback = 'untitled') {
@@ -307,6 +313,58 @@ async function ensureDir(dir) {
   await fs.mkdir(dir, { recursive: true });
 }
 
+async function getOrCreateStoreId(dataDir) {
+  const idPath = path.join(dataDir, '.openfig-store-id');
+  const readNonEmpty = async () => {
+    try {
+      const existing = (await fs.readFile(idPath, 'utf8')).trim();
+      return existing || null;
+    } catch (err) {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    }
+  };
+
+  const firstRead = await readNonEmpty();
+  if (firstRead) return firstRead;
+
+  await ensureDir(dataDir);
+  const generated = crypto.randomUUID();
+  const tmpPath = `${idPath}.${process.pid}.${Date.now()}.${crypto.randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(tmpPath, generated, 'utf8');
+    await fs.link(tmpPath, idPath);
+    await fs.unlink(tmpPath).catch(() => {});
+    return generated;
+  } catch (err) {
+    await fs.unlink(tmpPath).catch(() => {});
+    if (
+      err.code === 'ENOTSUP' ||
+      err.code === 'EOPNOTSUPP' ||
+      err.code === 'ENOSYS' ||
+      err.code === 'EXDEV' ||
+      err.code === 'EPERM'
+    ) {
+      try {
+        await fs.writeFile(idPath, generated, { encoding: 'utf8', flag: 'wx' });
+        return generated;
+      } catch (wxErr) {
+        if (wxErr.code !== 'EEXIST') throw wxErr;
+      }
+    } else if (err.code !== 'EEXIST') {
+      throw err;
+    }
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const existing = await readNonEmpty();
+      if (existing) return existing;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await fs.writeFile(tmpPath, generated, 'utf8');
+    await fs.rename(tmpPath, idPath);
+    return generated;
+  }
+}
+
 function getDocPath(dataDir, id) {
   if (!isValidFileId(id)) {
     const err = new Error('Invalid file id');
@@ -330,6 +388,9 @@ async function loadDocument(dataDir, id) {
     const parsed = JSON.parse(raw);
     const normalized = normalizeDocument(parsed);
     normalized.revision = Math.max(1, Math.floor(Number(parsed.revision) || 1));
+    if (typeof parsed.lineage === 'string' && parsed.lineage) {
+      normalized.lineage = parsed.lineage;
+    }
     return normalized;
   } catch (err) {
     if (err.code === 'ENOENT') return null;
@@ -337,10 +398,17 @@ async function loadDocument(dataDir, id) {
   }
 }
 
-async function saveDocument(dataDir, doc, revision = 1) {
+async function saveDocument(dataDir, doc, revision = 1, lineage = undefined) {
   await ensureDir(dataDir);
   const normalized = normalizeDocument(doc);
   normalized.revision = Math.max(1, Math.floor(Number(revision) || 1));
+  const resolvedLineage =
+    typeof lineage === 'string' && lineage
+      ? lineage
+      : typeof doc?.lineage === 'string' && doc.lineage
+      ? doc.lineage
+      : crypto.randomUUID();
+  normalized.lineage = resolvedLineage;
   const filePath = getDocPath(dataDir, normalized.id);
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomUUID()}.tmp`;
   try {
@@ -442,6 +510,17 @@ export function createAppServer({
     allowedHosts: parseAllowedHosts(allowedHosts),
   };
   const fileLocks = new Map();
+  let storeIdPromise = null;
+
+  function resolveStoreId() {
+    if (!storeIdPromise) {
+      storeIdPromise = getOrCreateStoreId(resolvedDataDir).catch((err) => {
+        storeIdPromise = null;
+        throw err;
+      });
+    }
+    return storeIdPromise;
+  }
 
   function withFileLock(id, fn) {
     const key = String(id);
@@ -461,6 +540,7 @@ export function createAppServer({
       const method = (req.method || 'GET').toUpperCase();
       const originCheck = checkHostAndOrigin(req, method, hostOpts);
       if (!originCheck.ok) {
+        req.resume();
         sendError(res, originCheck.status, originCheck.message);
         return;
       }
@@ -479,21 +559,24 @@ export function createAppServer({
         return;
       }
 
+      const storeId = pathname.startsWith('/api/') ? await resolveStoreId() : null;
+      const storeHeaders = storeId ? { 'X-OpenFig-Store-Id': storeId } : {};
+
       // REST API routes
       if (pathname === '/api/health' && method === 'GET') {
-        sendJson(res, 200, { ok: true });
+        sendJson(res, 200, { ok: true }, storeHeaders);
         return;
       }
 
       if (pathname === '/api/files' && method === 'GET') {
         const files = await listDocuments(resolvedDataDir);
-        sendJson(res, 200, { files });
+        sendJson(res, 200, { files }, storeHeaders);
         return;
       }
 
       if (pathname === '/api/files' && method === 'POST') {
         if (!isJsonContentType(req)) {
-          sendError(res, 415, 'Content-Type must be application/json');
+          sendError(res, 415, 'Content-Type must be application/json', {}, storeHeaders);
           return;
         }
         const body = await readJsonBody(req);
@@ -503,12 +586,12 @@ export function createAppServer({
 
         if (body.document !== undefined) {
           if (!body.document || typeof body.document !== 'object' || Array.isArray(body.document)) {
-            sendError(res, 400, 'Invalid document payload');
+            sendError(res, 400, 'Invalid document payload', {}, storeHeaders);
             return;
           }
           if (body.document.id !== undefined) {
             if (!isValidFileId(body.document.id)) {
-              sendError(res, 400, 'Invalid document id');
+              sendError(res, 400, 'Invalid document id', {}, storeHeaders);
               return;
             }
             explicitId = body.document.id;
@@ -534,18 +617,31 @@ export function createAppServer({
           if (explicitId) {
             const existing = await loadDocument(resolvedDataDir, explicitId);
             if (existing) {
-              return { conflict: true };
+              return {
+                conflict: true,
+                currentRevision: existing.revision,
+                currentLineage: existing.lineage,
+              };
             }
           }
-          const saved = await saveDocument(resolvedDataDir, doc, 1);
+          const saved = await saveDocument(resolvedDataDir, doc, 1, crypto.randomUUID());
           return { conflict: false, saved };
         });
 
         if (result.conflict) {
-          sendError(res, 409, 'File ID already exists');
+          sendError(
+            res,
+            409,
+            'File ID already exists',
+            {
+              currentRevision: result.currentRevision,
+              ...(result.currentLineage ? { currentLineage: result.currentLineage } : {}),
+            },
+            storeHeaders
+          );
           return;
         }
-        sendJson(res, 201, result.saved);
+        sendJson(res, 201, result.saved, storeHeaders);
         return;
       }
 
@@ -564,7 +660,7 @@ export function createAppServer({
           } else if (typeof body.text === 'string') {
             bytes = Buffer.from(body.text, 'utf8');
           } else {
-            sendError(res, 400, 'Expected base64 or text payload');
+            sendError(res, 400, 'Expected base64 or text payload', {}, storeHeaders);
             return;
           }
         } else {
@@ -572,7 +668,7 @@ export function createAppServer({
         }
 
         if (!bytes || bytes.length === 0) {
-          sendError(res, 400, 'Empty import payload');
+          sendError(res, 400, 'Empty import payload', {}, storeHeaders);
           return;
         }
 
@@ -580,7 +676,7 @@ export function createAppServer({
         try {
           parsed = await parseFigmaFile(new Uint8Array(bytes), fileName);
         } catch (err) {
-          sendError(res, 400, `Import failed: ${err.message}`);
+          sendError(res, 400, `Import failed: ${err.message}`, {}, storeHeaders);
           return;
         }
 
@@ -590,12 +686,19 @@ export function createAppServer({
         doc.createdAt = doc.createdAt || now;
         doc.updatedAt = now;
 
-        const saved = await withFileLock(doc.id, () => saveDocument(resolvedDataDir, doc, 1));
-        sendJson(res, 201, {
-          document: saved,
-          format: parsed.format,
-          warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
-        });
+        const saved = await withFileLock(doc.id, () =>
+          saveDocument(resolvedDataDir, doc, 1, crypto.randomUUID())
+        );
+        sendJson(
+          res,
+          201,
+          {
+            document: saved,
+            format: parsed.format,
+            warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
+          },
+          storeHeaders
+        );
         return;
       }
 
@@ -603,16 +706,16 @@ export function createAppServer({
       if (duplicateMatch && method === 'POST') {
         const id = duplicateMatch[1];
         if (!isValidFileId(id)) {
-          sendError(res, 400, 'Invalid file id');
+          sendError(res, 400, 'Invalid file id', {}, storeHeaders);
           return;
         }
         if (req.headers['content-type'] && !isJsonContentType(req)) {
-          sendError(res, 415, 'Content-Type must be application/json');
+          sendError(res, 415, 'Content-Type must be application/json', {}, storeHeaders);
           return;
         }
         const orig = await loadDocument(resolvedDataDir, id);
         if (!orig) {
-          sendError(res, 404, 'File not found');
+          sendError(res, 404, 'File not found', {}, storeHeaders);
           return;
         }
         const body = await readJsonBody(req);
@@ -627,18 +730,22 @@ export function createAppServer({
         cloned.updatedAt = now;
 
         const saved = await withFileLock(cloned.id, () =>
-          saveDocument(resolvedDataDir, cloned, 1)
+          saveDocument(resolvedDataDir, cloned, 1, crypto.randomUUID())
         );
-        sendJson(res, 201, saved);
+        sendJson(res, 201, saved, storeHeaders);
         return;
       }
 
       const exportMatch = pathname.match(/^\/api\/files\/([^/]+)\/export$/);
       if (exportMatch && method === 'GET') {
         const id = exportMatch[1];
+        if (!isValidFileId(id)) {
+          sendError(res, 400, 'Invalid file id', {}, storeHeaders);
+          return;
+        }
         const doc = await loadDocument(resolvedDataDir, id);
         if (!doc) {
-          sendError(res, 404, 'File not found');
+          sendError(res, 404, 'File not found', {}, storeHeaders);
           return;
         }
         const format = (url.searchParams.get('format') || 'fig').toLowerCase();
@@ -691,7 +798,7 @@ export function createAppServer({
           return;
         }
 
-        sendError(res, 400, `Unsupported export format: ${format}`);
+        sendError(res, 400, `Unsupported export format: ${format}`, {}, storeHeaders);
         return;
       }
 
@@ -699,28 +806,28 @@ export function createAppServer({
       if (fileMatch) {
         const id = fileMatch[1];
         if (!isValidFileId(id)) {
-          sendError(res, 400, 'Invalid file id');
+          sendError(res, 400, 'Invalid file id', {}, storeHeaders);
           return;
         }
 
         if (method === 'GET') {
           const doc = await loadDocument(resolvedDataDir, id);
           if (!doc) {
-            sendError(res, 404, 'File not found');
+            sendError(res, 404, 'File not found', {}, storeHeaders);
             return;
           }
-          sendJson(res, 200, doc);
+          sendJson(res, 200, doc, storeHeaders);
           return;
         }
 
         if (method === 'PUT') {
           if (!isJsonContentType(req)) {
-            sendError(res, 415, 'Content-Type must be application/json');
+            sendError(res, 415, 'Content-Type must be application/json', {}, storeHeaders);
             return;
           }
           const body = await readJsonBody(req);
           if (!Array.isArray(body.pages) || body.pages.length === 0) {
-            sendError(res, 400, 'Document must include a non-empty pages array');
+            sendError(res, 400, 'Document must include a non-empty pages array', {}, storeHeaders);
             return;
           }
 
@@ -728,6 +835,28 @@ export function createAppServer({
             const existing = await loadDocument(resolvedDataDir, id);
             if (!existing) {
               return { status: 404, error: 'File not found' };
+            }
+            if (body.expectedStoreId && body.expectedStoreId !== storeId) {
+              return {
+                status: 409,
+                error: 'Stale storage instance',
+                currentRevision: existing.revision,
+                currentLineage: existing.lineage,
+              };
+            }
+            const expectedLineage = body.expectedLineage ?? body.lineage;
+            if (
+              existing.lineage &&
+              typeof expectedLineage === 'string' &&
+              expectedLineage &&
+              expectedLineage !== existing.lineage
+            ) {
+              return {
+                status: 409,
+                error: 'Stale document lineage',
+                currentRevision: existing.revision,
+                currentLineage: existing.lineage,
+              };
             }
             const expectedRaw = body.expectedRevision ?? body.revision;
             if (
@@ -739,6 +868,7 @@ export function createAppServer({
                 status: 409,
                 error: 'Stale document revision',
                 currentRevision: existing.revision,
+                currentLineage: existing.lineage,
               };
             }
             const nextRevision = (Number(existing.revision) || 1) + 1;
@@ -748,7 +878,12 @@ export function createAppServer({
               createdAt: existing.createdAt || body.createdAt,
               updatedAt: new Date().toISOString(),
             });
-            const saved = await saveDocument(resolvedDataDir, merged, nextRevision);
+            const saved = await saveDocument(
+              resolvedDataDir,
+              merged,
+              nextRevision,
+              existing.lineage || crypto.randomUUID()
+            );
             return { status: 200, saved };
           });
 
@@ -757,13 +892,17 @@ export function createAppServer({
               res,
               outcome.status,
               outcome.error,
-              outcome.currentRevision !== undefined
-                ? { currentRevision: outcome.currentRevision }
-                : {}
+              {
+                ...(outcome.currentRevision !== undefined
+                  ? { currentRevision: outcome.currentRevision }
+                  : {}),
+                ...(outcome.currentLineage ? { currentLineage: outcome.currentLineage } : {}),
+              },
+              storeHeaders
             );
             return;
           }
-          sendJson(res, 200, outcome.saved);
+          sendJson(res, 200, outcome.saved, storeHeaders);
           return;
         }
 
@@ -781,16 +920,16 @@ export function createAppServer({
             }
           });
           if (outcome.status === 404) {
-            sendError(res, 404, 'File not found');
+            sendError(res, 404, 'File not found', {}, storeHeaders);
             return;
           }
-          sendJson(res, 200, { ok: true, id });
+          sendJson(res, 200, { ok: true, id }, storeHeaders);
           return;
         }
       }
 
       if (pathname.startsWith('/api/')) {
-        sendError(res, 404, 'API route not found');
+        sendError(res, 404, 'API route not found', {}, storeHeaders);
         return;
       }
 

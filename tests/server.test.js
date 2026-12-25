@@ -158,6 +158,60 @@ describe('Figma Clone HTTP Server & REST API', () => {
     // 404 / 400 checks
     const missingRes = await fetch(`${baseUrl}/api/files/does_not_exist`);
     assert.equal(missingRes.status, 404);
+    const protoIdRes = await fetch(`${baseUrl}/api/files/__proto__`);
+    assert.equal(protoIdRes.status, 400);
+
+    // X-OpenFig-Store-Id stability + lineage & expectedStoreId enforcement
+    const storeIdHeader = createRes1.headers.get('x-openfig-store-id');
+    assert.ok(storeIdHeader);
+    assert.equal(getRes.headers.get('x-openfig-store-id'), storeIdHeader);
+    const badLineagePut = await fetch(`${baseUrl}/api/files/${doc1.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Wrong Lineage',
+        pages: fetched1.pages,
+        revision: fetched1.revision,
+        expectedLineage: 'wrong-lineage-uuid',
+      }),
+    });
+    assert.equal(badLineagePut.status, 409);
+    const badLineageBody = await badLineagePut.json();
+    assert.equal(badLineageBody.currentRevision, fetched1.revision);
+    assert.equal(badLineageBody.currentLineage, fetched1.lineage);
+
+    const badStorePut = await fetch(`${baseUrl}/api/files/${doc1.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Wrong Store',
+        pages: fetched1.pages,
+        revision: fetched1.revision,
+        expectedStoreId: 'wrong-store-uuid',
+      }),
+    });
+    assert.equal(badStorePut.status, 409);
+
+    // POST 409 returns currentRevision & currentLineage + X-OpenFig-Store-Id
+    const post409 = await fetch(`${baseUrl}/api/files`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ document: { id: doc1.id, name: 'Dup ID', pages: fetched1.pages } }),
+    });
+    assert.equal(post409.status, 409);
+    assert.equal(post409.headers.get('x-openfig-store-id'), storeIdHeader);
+    const post409Body = await post409.json();
+    assert.equal(post409Body.currentRevision, fetched1.revision);
+    assert.equal(post409Body.currentLineage, fetched1.lineage);
+
+    // Duplicate 404 also carries X-OpenFig-Store-Id
+    const dup404 = await fetch(`${baseUrl}/api/files/does_not_exist/duplicate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(dup404.status, 404);
+    assert.equal(dup404.headers.get('x-openfig-store-id'), storeIdHeader);
   });
 
   it('exports .fig, .json, and .svg and imports them back cleanly', async () => {
@@ -883,6 +937,33 @@ describe('Figma Clone HTTP Server & REST API', () => {
       await new Promise((resolve) => noTrustServer.close(resolve));
       await fs.rm(crTmpDir, { recursive: true, force: true });
       await fs.rm(noTrustTmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back cleanly when fs.link is unsupported (e.g. Cloud Storage FUSE DATA_DIR)', async () => {
+    const fuseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'openfig-fuse-test-'));
+    const origLink = fs.link;
+    fs.link = async () => {
+      const err = new Error('Operation not supported');
+      err.code = 'ENOSYS';
+      throw err;
+    };
+    const fuseServer = createAppServer({ dataDir: fuseDir });
+    await new Promise((resolve) => fuseServer.listen(0, '127.0.0.1', resolve));
+    const fusePort = fuseServer.address().port;
+    try {
+      const h = await fetch(`http://127.0.0.1:${fusePort}/api/health`);
+      assert.equal(h.status, 200);
+      const storeId1 = h.headers.get('x-openfig-store-id');
+      assert.ok(storeId1);
+
+      const list = await fetch(`http://127.0.0.1:${fusePort}/api/files`);
+      assert.equal(list.status, 200);
+      assert.equal(list.headers.get('x-openfig-store-id'), storeId1);
+    } finally {
+      fs.link = origLink;
+      await new Promise((resolve) => fuseServer.close(resolve));
+      await fs.rm(fuseDir, { recursive: true, force: true });
     }
   });
 });

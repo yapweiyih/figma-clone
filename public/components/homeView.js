@@ -458,7 +458,11 @@ export class HomeView {
       sub.className = 'file-card-sub';
       sub.textContent =
         formatRelativeTime(file.updatedAt || file.createdAt) +
-        (file._dirtyLocal ? ' · Unsynced local edits' : '');
+        (file._dirtyLocal
+          ? ' · Unsynced local edits'
+          : file._localOnly
+          ? ' · Saved in this browser only'
+          : '');
       info.appendChild(sub);
 
       const actions = document.createElement('div');

@@ -28,11 +28,12 @@ gcloud run deploy openfig \
   --project="<YOUR_PROJECT_ID>" \
   --region="us-central1" \
   --no-allow-unauthenticated \
+  --max-instances=1 \
   --quiet
 ```
 
 - **Authentication**: Keep `--no-allow-unauthenticated` (or enable `--iap`) for private access, since OpenFig does not include built-in user login. Use `--no-invoker-iam-check` only if you intentionally want a public URL anyone can access.
-- **Persistence**: Cloud Run's `/tmp` filesystem is ephemeral across cold starts; browser `localStorage` keeps edits on each device, or set `DATA_DIR` to a mounted Cloud Storage volume (`--add-volume` / `--add-volume-mount`) for durable server storage.
+- **Persistence**: Cloud Run's `/tmp` filesystem is ephemeral across cold starts (and requires `--max-instances=1` so requests do not split across separate `/tmp` directories). Browser `localStorage` (~5–10 MB per origin) keeps each device's files visible on Home and automatically restores them to the server when opened or edited, or set `DATA_DIR` to a mounted Cloud Storage volume (`--add-volume` / `--add-volume-mount`) for durable server storage.
 - **Custom domains**: Set `ALLOWED_HOSTS=your-domain.example.com` when mapping a custom domain.
 
 ## Features

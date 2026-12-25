@@ -36,12 +36,9 @@ import { CommentsPopover } from './components/commentsPopover.js';
 import {
   configureStorage,
   lsReadDirtyMap,
-  lsMarkDirty,
   lsReadDoc,
-  lsSaveDoc,
   lsDeleteDoc,
-  summarizeLocalDoc,
-  lsListSummaries,
+  isOfflineError,
   apiFetch,
 } from './services/storage.js';
 import { createSyncManager } from './services/syncManager.js';
@@ -163,8 +160,8 @@ function setSaveBadge(status) {
   }
 }
 
-function showConflictBanner(docId, currentRevision) {
-  state.conflict = { docId, currentRevision };
+function showConflictBanner(docId, currentRevision, currentLineage, currentStoreId) {
+  state.conflict = { docId, currentRevision, currentLineage, currentStoreId };
   if (conflictBannerMsg) {
     conflictBannerMsg.textContent = `This file was updated elsewhere (server rev ${currentRevision ?? '?'}). "Keep mine" overwrites the remote copy:`;
   }
@@ -250,12 +247,15 @@ const syncManager = createSyncManager({
   onOfflineChange: (offline) => {
     state.offlineMode = offline;
   },
-  onDocMetadataSynced: (docId, revision, updatedAt) => {
+  onDocMetadataSynced: (docId, revision, updatedAt, lineage, storeId) => {
     if (state.document?.id === docId) {
       state.document.revision = revision;
       state.document.updatedAt = updatedAt;
+      if (lineage) state.document.lineage = lineage;
+      if (storeId) state.document._storeId = storeId;
     }
   },
+  normalizeDocument,
 });
 
 function persistCurrentDocument(immediate = false) {
@@ -264,10 +264,6 @@ function persistCurrentDocument(immediate = false) {
 
 function flushAllPendingSaves(opts) {
   return syncManager.flushAll(opts);
-}
-
-function syncDirtyDocuments() {
-  return syncManager.syncDirtyDocuments();
 }
 
 async function ensureActiveDocSafeToLeave() {
@@ -289,35 +285,9 @@ async function ensureActiveDocSafeToLeave() {
 }
 
 async function refreshFilesList() {
-  try {
-    await syncDirtyDocuments();
-    const res = await apiFetch('/api/files');
-    const data = await res.json();
-    state.offlineMode = false;
-    const serverFiles = Array.isArray(data.files) ? data.files : [];
-    const serverById = new Map(serverFiles.map((f) => [f.id, f]));
-
-    const dirtyMap = lsReadDirtyMap();
-    for (const id of Object.keys(dirtyMap)) {
-      const localDoc = lsReadDoc(id);
-      if (!localDoc) continue;
-      const s = serverById.get(id);
-      const localTs = Date.parse(localDoc.updatedAt || 0) || 0;
-      const serverTs = s ? Date.parse(s.updatedAt || 0) || 0 : -1;
-      if (!s || localTs >= serverTs) {
-        serverById.set(id, summarizeLocalDoc(localDoc, dirtyMap[id]));
-      }
-    }
-
-    state.files = Array.from(serverById.values()).sort(
-      (a, b) =>
-        (Date.parse(b.updatedAt || b.createdAt || 0) || 0) -
-        (Date.parse(a.updatedAt || a.createdAt || 0) || 0)
-    );
-  } catch {
-    state.offlineMode = true;
-    state.files = lsListSummaries();
-  }
+  const { files, offlineMode } = await syncManager.refreshFilesList();
+  state.files = files;
+  state.offlineMode = offlineMode;
   homeView.setState({
     files: state.files,
     offlineMode: state.offlineMode,
@@ -325,16 +295,20 @@ async function refreshFilesList() {
   });
 }
 
+let openRequestSeq = 0;
+
 async function createAndOpenFile({
   name,
   templateId,
   document: rawDoc,
   skipLeaveGuard = false,
 } = {}) {
+  const reqSeq = ++openRequestSeq;
   if (!skipLeaveGuard && !(await ensureActiveDocSafeToLeave())) {
     return false;
   }
   await flushAllPendingSaves();
+  if (reqSeq !== openRequestSeq) return false;
   let doc;
   let initialSaveError = false;
   try {
@@ -343,9 +317,15 @@ async function createAndOpenFile({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, templateId, document: rawDoc }),
     });
-    doc = normalizeDocument(await res.json());
+    if (reqSeq !== openRequestSeq) return false;
+    const storeId = res.headers?.get?.('x-openfig-store-id') || null;
+    const rawSaved = await res.json();
+    doc = normalizeDocument(rawSaved);
+    if (typeof rawSaved.lineage === 'string' && rawSaved.lineage) {
+      doc.lineage = rawSaved.lineage;
+    }
     state.offlineMode = false;
-    syncManager.recordServerDoc(doc);
+    syncManager.recordServerDoc(doc, storeId);
   } catch {
     state.offlineMode = true;
     doc = rawDoc
@@ -362,67 +342,35 @@ async function createAndOpenFile({
 }
 
 async function loadAndOpenFile(id) {
+  const reqSeq = ++openRequestSeq;
   if (state.document && state.document.id !== id) {
     if (!(await ensureActiveDocSafeToLeave())) {
       return false;
     }
   }
-  await flushAllPendingSaves();
-  const dirtyMap = lsReadDirtyMap();
-  const localDoc = lsReadDoc(id);
-  let doc = null;
-  let initialConflict = null;
-
-  if (dirtyMap[id] && localDoc && !dirtyMap[id].conflictRevision) {
-    await syncDirtyDocuments();
+  if (reqSeq !== openRequestSeq) return false;
+  const { doc, conflict, toast, initialSaveError, suppressGenericInitialSaveToast, cancelled } =
+    await syncManager.loadFile(id);
+  if (reqSeq !== openRequestSeq || cancelled) return false;
+  if (toast) {
+    showToast(toast.message, toast.variant);
   }
-
-  try {
-    const res = await apiFetch(`/api/files/${encodeURIComponent(id)}`);
-    const serverDoc = normalizeDocument(await res.json());
-    state.offlineMode = false;
-
-    const latestDirty = lsReadDirtyMap()[id];
-    if (latestDirty && localDoc) {
-      const localRev = Number(localDoc.revision) || 1;
-      const serverRev = Number(serverDoc.revision) || 1;
-      if (latestDirty.conflictRevision || serverRev > localRev) {
-        doc = localDoc;
-        initialConflict = {
-          docId: id,
-          currentRevision: latestDirty.conflictRevision || serverRev,
-        };
-      } else {
-        const localTs = Date.parse(localDoc.updatedAt || 0) || 0;
-        const serverTs = Date.parse(serverDoc.updatedAt || 0) || 0;
-        doc = localTs >= serverTs ? localDoc : serverDoc;
-      }
-    } else {
-      doc = serverDoc;
-      syncManager.recordServerDoc(doc);
-    }
-  } catch {
-    doc = localDoc;
-    if (doc) {
-      state.offlineMode = true;
-      showToast('Opened local cached copy (server unreachable)', 'warning');
-    }
-  }
-
   if (!doc) {
-    showToast('File not found', 'error');
+    if (!toast) showToast('File not found', 'error');
     return false;
   }
-  openDocument(doc, { conflict: initialConflict });
+  openDocument(doc, { conflict, initialSaveError, suppressGenericInitialSaveToast });
   return true;
 }
 
 async function handleImportFile(file) {
   if (!file) return false;
+  const reqSeq = ++openRequestSeq;
   if (!(await ensureActiveDocSafeToLeave())) {
     return false;
   }
   await flushAllPendingSaves();
+  if (reqSeq !== openRequestSeq) return false;
   const buf = await file.arrayBuffer();
   const bytes = new Uint8Array(buf);
   let doc = null;
@@ -439,12 +387,17 @@ async function handleImportFile(file) {
       },
       body: bytes,
     });
+    if (reqSeq !== openRequestSeq) return false;
+    const storeId = res.headers?.get?.('x-openfig-store-id') || null;
     const data = await res.json();
     doc = normalizeDocument(data.document);
+    if (typeof data.document?.lineage === 'string' && data.document.lineage) {
+      doc.lineage = data.document.lineage;
+    }
     format = data.format || 'fig';
     warnings = data.warnings || [];
     state.offlineMode = false;
-    syncManager.recordServerDoc(doc);
+    syncManager.recordServerDoc(doc, storeId);
   } catch (apiErr) {
     if (apiErr.status && apiErr.status >= 400 && apiErr.status < 500) {
       showToast(`Import failed: ${apiErr.message}`, 'error', 5000);
@@ -550,7 +503,10 @@ async function exportDocument(doc, format, { scale = 2, selectionOnly = false } 
 // Editor Lifecycle & UI Sync
 // ============================================================
 
-function openDocument(doc, { conflict = null, initialSaveError = false } = {}) {
+function openDocument(
+  doc,
+  { conflict = null, initialSaveError = false, suppressGenericInitialSaveToast = false } = {}
+) {
   closeColorPicker();
   closeTextEdit(false);
   closeCommentPopover();
@@ -558,6 +514,8 @@ function openDocument(doc, { conflict = null, initialSaveError = false } = {}) {
 
   state.document = normalizeDocument(doc);
   state.document.revision = Number(doc.revision) || 1;
+  if (typeof doc.lineage === 'string' && doc.lineage) state.document.lineage = doc.lineage;
+  if (typeof doc._storeId === 'string' && doc._storeId) state.document._storeId = doc._storeId;
   syncManager.initDoc(state.document);
 
   state.selectedIds = [];
@@ -626,27 +584,36 @@ function openDocument(doc, { conflict = null, initialSaveError = false } = {}) {
   }
 
   if (conflict) {
-    showConflictBanner(state.document.id, conflict.currentRevision);
+    showConflictBanner(
+      state.document.id,
+      conflict.currentRevision,
+      conflict.currentLineage,
+      conflict.currentStoreId
+    );
     setSaveBadge('conflict');
   } else if (initialSaveError) {
     hideConflictBanner();
     setSaveBadge('error');
-    showToast(
-      'Created in memory only: server unreachable and browser storage quota exceeded. Export a backup copy before closing.',
-      'error',
-      5500
-    );
+    if (!suppressGenericInitialSaveToast) {
+      showToast(
+        'Created in memory only: server unreachable and browser storage quota exceeded. Export a backup copy before closing.',
+        'error',
+        5500
+      );
+    }
   } else {
     hideConflictBanner();
-    setSaveBadge(
-      state.offlineMode || lsReadDirtyMap()[state.document.id] ? 'local' : 'saved'
-    );
+    const dirtyMap = lsReadDirtyMap();
+    const isLocalDirty =
+      Object.hasOwn(dirtyMap, state.document.id) && Boolean(dirtyMap[state.document.id]);
+    setSaveBadge(state.offlineMode || isLocalDirty ? 'local' : 'saved');
   }
   syncEditorUI();
   scheduleRender();
 }
 
 async function returnToHome({ updateHash = true } = {}) {
+  ++openRequestSeq;
   presentModal.classList.add('hidden');
   shortcutsModal.classList.add('hidden');
 
@@ -805,10 +772,14 @@ function performUndo() {
   if (!state.document || state.isReplacingDoc || !history.canUndo()) return;
   closeTextEdit(false);
   const prevRev = state.document.revision;
+  const prevLineage = state.document.lineage;
+  const prevStoreId = state.document._storeId;
   const restored = history.undo(state.document);
   if (!restored) return;
   state.document = normalizeDocument(restored);
   if (prevRev) state.document.revision = prevRev;
+  if (prevLineage) state.document.lineage = prevLineage;
+  if (prevStoreId) state.document._storeId = prevStoreId;
   const page = getCurrentPage();
   state.selectedIds = state.selectedIds.filter((id) => Boolean(findNodeById(page, id)));
   state.previewPage = null;
@@ -824,10 +795,14 @@ function performRedo() {
   if (!state.document || state.isReplacingDoc || !history.canRedo()) return;
   closeTextEdit(false);
   const prevRev = state.document.revision;
+  const prevLineage = state.document.lineage;
+  const prevStoreId = state.document._storeId;
   const restored = history.redo(state.document);
   if (!restored) return;
   state.document = normalizeDocument(restored);
   if (prevRev) state.document.revision = prevRev;
+  if (prevLineage) state.document.lineage = prevLineage;
+  if (prevStoreId) state.document._storeId = prevStoreId;
   const page = getCurrentPage();
   state.selectedIds = state.selectedIds.filter((id) => Boolean(findNodeById(page, id)));
   state.previewPage = null;
@@ -1206,32 +1181,9 @@ const homeView = new HomeView(homeViewEl, {
   onOpenFile: loadAndOpenFile,
   onToggleTheme: () => applyTheme(state.theme === 'dark' ? 'light' : 'dark'),
   onRenameFile: async (id, nextName) => {
-    await flushAllPendingSaves();
-    const localDoc = lsReadDoc(id);
-    try {
-      const res = await apiFetch(`/api/files/${encodeURIComponent(id)}`);
-      const doc = normalizeDocument(await res.json());
-      doc.name = nextName;
-      doc.updatedAt = new Date().toISOString();
-      const putRes = await apiFetch(`/api/files/${encodeURIComponent(id)}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(doc),
-      });
-      const saved = normalizeDocument(await putRes.json());
-      syncManager.recordServerDoc(saved);
-    } catch {
-      if (localDoc) {
-        localDoc.name = nextName;
-        localDoc.updatedAt = new Date().toISOString();
-        const lsRes = lsSaveDoc(localDoc, { editGen: Number(localDoc._editGen) || 1 });
-        if (lsRes.ok) {
-          lsMarkDirty(id, {
-            updatedAt: localDoc.updatedAt,
-            editGen: Number(localDoc._editGen) || 1,
-          });
-        }
-      }
+    const res = await syncManager.renameFile(id, nextName);
+    if (res?.toast) {
+      showToast(res.toast.message, res.toast.variant);
     }
     await refreshFilesList();
   },
@@ -1243,10 +1195,31 @@ const homeView = new HomeView(homeViewEl, {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       });
-      const dup = normalizeDocument(await res.json());
-      syncManager.recordServerDoc(dup);
-    } catch {
+      const storeId = res.headers?.get?.('x-openfig-store-id') || null;
+      const rawDup = await res.json();
+      const dup = normalizeDocument(rawDup);
+      if (typeof rawDup.lineage === 'string' && rawDup.lineage) dup.lineage = rawDup.lineage;
+      syncManager.recordServerDoc(dup, storeId);
+    } catch (err) {
       const orig = lsReadDoc(id);
+      const dirtyMap = lsReadDirtyMap();
+      const hasDirty = Object.hasOwn(dirtyMap, id) && Boolean(dirtyMap[id]);
+      if (
+        err.status === 404 &&
+        orig?._storeId &&
+        err.storeId &&
+        orig._storeId === err.storeId &&
+        !hasDirty
+      ) {
+        lsDeleteDoc(id);
+        showToast('File was deleted on server', 'error');
+        await refreshFilesList();
+        return;
+      }
+      if (!isOfflineError(err) && err.status !== 404) {
+        showToast(`Duplicate failed: ${err.message}`, 'error');
+        return;
+      }
       if (orig) {
         const dup = normalizeDocument(structuredClone(orig));
         dup.id = generateId('doc');
@@ -1254,7 +1227,10 @@ const homeView = new HomeView(homeViewEl, {
         dup.name = `${orig.name} (Copy)`;
         dup.createdAt = new Date().toISOString();
         dup.updatedAt = dup.createdAt;
-        syncManager.recordCreatedOffline(dup);
+        const offlineRes = syncManager.recordCreatedOffline(dup);
+        if (!offlineRes.ok) {
+          showToast('Duplicate failed: browser storage quota exceeded', 'error');
+        }
       }
     }
     await refreshFilesList();
@@ -1271,6 +1247,7 @@ const homeView = new HomeView(homeViewEl, {
     if (doc) await exportDocument(doc, format);
   },
   onDeleteFile: async (id) => {
+    ++openRequestSeq;
     await syncManager.cancelForDelete(id);
 
     try {
@@ -1787,9 +1764,25 @@ window.addEventListener('keydown', (e) => {
 document.getElementById('btn-conflict-keep').addEventListener('click', async () => {
   if (!state.document || !state.conflict) return;
   const docId = state.document.id;
-  const targetRev = Number(state.conflict.currentRevision) || 1;
-  syncManager.setConfirmedRevision(docId, targetRev);
-  state.document.revision = targetRev;
+  let targetRev = state.conflict.currentRevision;
+  let targetLineage = state.conflict.currentLineage;
+  let targetStoreId = state.conflict.currentStoreId;
+  if (targetRev == null || !targetLineage) {
+    try {
+      const res = await apiFetch(`/api/files/${encodeURIComponent(docId)}`);
+      const latest = await res.json();
+      if (state.document?.id !== docId) return;
+      targetRev = Number(latest.revision) || targetRev || 1;
+      targetLineage = latest.lineage || targetLineage;
+      targetStoreId = res.headers?.get?.('x-openfig-store-id') || targetStoreId;
+    } catch {
+      targetRev = Number(targetRev) || 1;
+    }
+  }
+  syncManager.setConfirmedRevision(docId, targetRev, targetLineage, targetStoreId);
+  state.document.revision = Number(targetRev) || 1;
+  if (targetLineage) state.document.lineage = targetLineage;
+  if (targetStoreId) state.document._storeId = targetStoreId;
   hideConflictBanner();
   await persistCurrentDocument(true);
 });
@@ -1815,13 +1808,18 @@ document.getElementById('btn-conflict-load').addEventListener('click', async () 
   try {
     const startGen = await syncManager.beginReplace(docId);
     const res = await apiFetch(`/api/files/${encodeURIComponent(docId)}`);
-    const latest = normalizeDocument(await res.json());
+    const storeId = res.headers?.get?.('x-openfig-store-id') || null;
+    const rawLatest = await res.json();
+    const latest = normalizeDocument(rawLatest);
+    if (typeof rawLatest.lineage === 'string' && rawLatest.lineage) {
+      latest.lineage = rawLatest.lineage;
+    }
     if (state.document?.id !== docId || syncManager.getEditGen(docId) !== startGen) {
       return;
     }
     await syncManager.cancelPendingSaves(docId);
     hideConflictBanner();
-    syncManager.recordServerDoc(latest);
+    syncManager.recordServerDoc(latest, storeId);
     openDocument(latest);
     showToast('Loaded latest version from server');
   } catch (err) {
@@ -1850,12 +1848,20 @@ document.getElementById('btn-conflict-copy').addEventListener('click', async () 
   showToast('Saved your edits as a new copy');
 });
 
+function safeDecodeURIComponent(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 // Browser Back/Forward navigation
 window.addEventListener('hashchange', async () => {
   const hash = window.location.hash || '';
   const match = hash.match(/^#file=([^&]+)$/);
   if (match) {
-    const fileId = decodeURIComponent(match[1]);
+    const fileId = safeDecodeURIComponent(match[1]);
     if (state.view !== 'editor' || state.document?.id !== fileId) {
       const opened = await loadAndOpenFile(fileId);
       if (opened === false && state.document) {
@@ -1901,7 +1907,7 @@ async function init() {
   const hash = window.location.hash || '';
   const match = hash.match(/^#file=([^&]+)$/);
   if (match) {
-    const fileId = decodeURIComponent(match[1]);
+    const fileId = safeDecodeURIComponent(match[1]);
     await loadAndOpenFile(fileId);
   }
 }
