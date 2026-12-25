@@ -95,31 +95,32 @@ function decodeHeaderFilename(raw) {
 
 const CLOUD_RUN_HOST_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:run\.app|cloud\.run)$/;
 
+function normalizeHostname(hostname) {
+  return String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+}
+
 function parseAllowedHosts(raw) {
   if (!raw) return new Set();
   const list = Array.isArray(raw) ? raw : String(raw).split(',');
-  return new Set(
-    list
-      .map((s) => String(s || '').trim().toLowerCase().replace(/^\[|\]$/g, ''))
-      .filter(Boolean)
-  );
+  return new Set(list.map(normalizeHostname).filter(Boolean));
+}
+
+function isLoopbackHostname(hostname) {
+  const h = normalizeHostname(hostname);
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1';
 }
 
 function isLocalHostname(hostname) {
-  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-  const envHost = (process.env.HOST || '').toLowerCase().replace(/^\[|\]$/g, '');
+  const h = normalizeHostname(hostname);
+  if (isLoopbackHostname(h)) return true;
+  const envHost = normalizeHostname(process.env.HOST);
   const nonWildcardEnvHost =
     envHost && envHost !== '0.0.0.0' && envHost !== '::' ? envHost : '';
-  return (
-    h === 'localhost' ||
-    h === '127.0.0.1' ||
-    h === '::1' ||
-    (nonWildcardEnvHost && h === nonWildcardEnvHost)
-  );
+  return Boolean(nonWildcardEnvHost && h === nonWildcardEnvHost);
 }
 
 function isAllowedHostname(hostname, { trustCloudRun = false, allowedHosts = new Set() } = {}) {
-  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  const h = normalizeHostname(hostname);
   if (!h) return false;
   if (isLocalHostname(h)) return true;
   if (allowedHosts.has(h)) return true;
@@ -133,6 +134,15 @@ function checkHostAndOrigin(req, method, hostOpts = {}) {
   if (hostHeader) {
     try {
       parsedHost = new URL(`http://${hostHeader}`);
+      if (
+        parsedHost.username ||
+        parsedHost.password ||
+        parsedHost.pathname !== '/' ||
+        parsedHost.search ||
+        parsedHost.hash
+      ) {
+        return { ok: false, status: 400, message: 'Malformed Host header' };
+      }
       if (!isAllowedHostname(parsedHost.hostname, hostOpts)) {
         return { ok: false, status: 403, message: 'Forbidden host' };
       }
@@ -142,7 +152,9 @@ function checkHostAndOrigin(req, method, hostOpts = {}) {
   }
 
   if (method === 'POST' || method === 'PUT' || method === 'DELETE') {
-    const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+    const fetchSite = String(req.headers['sec-fetch-site'] || '')
+      .trim()
+      .toLowerCase();
     if (fetchSite === 'cross-site') {
       return { ok: false, status: 403, message: 'Cross-site requests are forbidden' };
     }
@@ -155,15 +167,30 @@ function checkHostAndOrigin(req, method, hostOpts = {}) {
           return { ok: false, status: 403, message: 'Cross-origin request forbidden' };
         }
         if (parsedHost) {
-          const bothLocal =
-            isLocalHostname(originUrl.hostname) && isLocalHostname(parsedHost.hostname);
-          const sameHost =
-            originUrl.hostname.toLowerCase() === parsedHost.hostname.toLowerCase();
-          if (!bothLocal && !sameHost) {
-            return { ok: false, status: 403, message: 'Cross-origin host mismatch' };
-          }
-          if (originUrl.port !== parsedHost.port) {
-            return { ok: false, status: 403, message: 'Cross-origin port mismatch' };
+          // Local developer proxies (e.g. `gcloud run services proxy`) preserve
+          // the browser's loopback HTTP Origin while rewriting Host to *.run.app.
+          // Allow only when Fetch Metadata explicitly proves same-origin and Origin is canonical.
+          const isCloudRunLoopbackProxy = Boolean(
+            hostOpts.trustCloudRun &&
+              CLOUD_RUN_HOST_RE.test(parsedHost.hostname) &&
+              (parsedHost.port === '' || parsedHost.port === '443') &&
+              fetchSite === 'same-origin' &&
+              originUrl.protocol === 'http:' &&
+              isLoopbackHostname(originUrl.hostname) &&
+              originHeader.trim().toLowerCase() === originUrl.origin &&
+              originUrl.port !== '0'
+          );
+          if (!isCloudRunLoopbackProxy) {
+            const bothLocal =
+              isLocalHostname(originUrl.hostname) && isLocalHostname(parsedHost.hostname);
+            const sameHost =
+              originUrl.hostname.toLowerCase() === parsedHost.hostname.toLowerCase();
+            if (!bothLocal && !sameHost) {
+              return { ok: false, status: 403, message: 'Cross-origin host mismatch' };
+            }
+            if (originUrl.port !== parsedHost.port) {
+              return { ok: false, status: 403, message: 'Cross-origin port mismatch' };
+            }
           }
         }
       } catch {

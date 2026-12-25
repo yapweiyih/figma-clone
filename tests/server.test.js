@@ -531,6 +531,23 @@ describe('Figma Clone HTTP Server & REST API', () => {
     assert.ok(!importedIds.has('same_native_id_collision_test'));
   });
 
+  const sendHttpReq = (targetPort, method, reqPath, headers, body = null) =>
+    new Promise((resolve, reject) => {
+      const rq = http.request(
+        { host: '127.0.0.1', port: targetPort, method, path: reqPath, headers },
+        (r) => {
+          const chunks = [];
+          r.on('data', (c) => chunks.push(c));
+          r.on('end', () =>
+            resolve({ status: r.statusCode, body: Buffer.concat(chunks).toString('utf8') })
+          );
+        }
+      );
+      rq.on('error', reject);
+      if (body) rq.write(body);
+      rq.end();
+    });
+
   it('supports Cloud Run *.run.app same-origin requests while blocking cross-service CSRF and foreign hosts', async () => {
     const crTmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'openfig-cr-test-'));
     const crServer = createAppServer({
@@ -541,30 +558,14 @@ describe('Figma Clone HTTP Server & REST API', () => {
     await new Promise((resolve) => crServer.listen(0, '127.0.0.1', resolve));
     const crPort = crServer.address().port;
 
-    const sendReq = (method, reqPath, headers, body = null) =>
-      new Promise((resolve, reject) => {
-        const rq = http.request(
-          { host: '127.0.0.1', port: crPort, method, path: reqPath, headers },
-          (r) => {
-            const chunks = [];
-            r.on('data', (c) => chunks.push(c));
-            r.on('end', () =>
-              resolve({ status: r.statusCode, body: Buffer.concat(chunks).toString('utf8') })
-            );
-          }
-        );
-        rq.on('error', reject);
-        if (body) rq.write(body);
-        rq.end();
-      });
-
     try {
-      const healthOk = await sendReq('GET', '/api/health', {
+      const healthOk = await sendHttpReq(crPort, 'GET', '/api/health', {
         host: 'openfig-abc123-uc.a.run.app',
       });
       assert.equal(healthOk.status, 200);
 
-      const sameOriginPost = await sendReq(
+      const sameOriginPost = await sendHttpReq(
+        crPort,
         'POST',
         '/api/files',
         {
@@ -576,7 +577,8 @@ describe('Figma Clone HTTP Server & REST API', () => {
       );
       assert.equal(sameOriginPost.status, 201);
 
-      const customHostPost = await sendReq(
+      const customHostPost = await sendHttpReq(
+        crPort,
         'POST',
         '/api/files',
         {
@@ -589,7 +591,8 @@ describe('Figma Clone HTTP Server & REST API', () => {
       assert.equal(customHostPost.status, 201);
 
       // Cross-Cloud-Run-service CSRF must be blocked (different *.run.app origin)
-      const crossRunApp = await sendReq(
+      const crossRunApp = await sendHttpReq(
+        crPort,
         'POST',
         '/api/files',
         {
@@ -602,13 +605,284 @@ describe('Figma Clone HTTP Server & REST API', () => {
       assert.equal(crossRunApp.status, 403);
 
       // Unlisted foreign host must be blocked
-      const foreignHost = await sendReq('GET', '/api/health', {
+      const foreignHost = await sendHttpReq(crPort, 'GET', '/api/health', {
         host: 'evil.example.net',
       });
       assert.equal(foreignHost.status, 403);
     } finally {
       await new Promise((resolve) => crServer.close(resolve));
       await fs.rm(crTmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('allows gcloud run services proxy loopback HTTP origins only with Sec-Fetch-Site: same-origin', async () => {
+    const crTmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'openfig-cr-proxy-test-'));
+    const crServer = createAppServer({
+      dataDir: crTmpDir,
+      trustCloudRun: true,
+      allowedHosts: 'design.example.com',
+    });
+    await new Promise((resolve) => crServer.listen(0, '127.0.0.1', resolve));
+    const crPort = crServer.address().port;
+
+    const noTrustTmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'openfig-no-trust-test-'));
+    const noTrustServer = createAppServer({
+      dataDir: noTrustTmpDir,
+      trustCloudRun: false,
+      allowedHosts: 'openfig-abc.a.run.app',
+    });
+    await new Promise((resolve) => noTrustServer.listen(0, '127.0.0.1', resolve));
+    const noTrustPort = noTrustServer.address().port;
+
+    const prevHostEnv = process.env.HOST;
+
+    try {
+      const RUN_HOST = 'openfig-abc.a.run.app';
+      const proxyHeaders = {
+        host: RUN_HOST,
+        origin: 'http://127.0.0.1:8080',
+        'sec-fetch-site': 'same-origin',
+        'content-type': 'application/json',
+      };
+
+      // Full proxied user journey across all write endpoints + persistence checks
+      const proxyCreate = await sendHttpReq(
+        crPort,
+        'POST',
+        '/api/files',
+        proxyHeaders,
+        JSON.stringify({ name: 'Proxied File' })
+      );
+      assert.equal(proxyCreate.status, 201);
+      const createdId = JSON.parse(proxyCreate.body).id;
+
+      // Case-insensitive Sec-Fetch-Site and localhost / *.cloud.run
+      const proxyPut = await sendHttpReq(
+        crPort,
+        'PUT',
+        `/api/files/${createdId}`,
+        {
+          host: 'openfig-abc.cloud.run',
+          origin: 'http://localhost:8080',
+          'sec-fetch-site': 'Same-Origin',
+          'content-type': 'application/json',
+        },
+        JSON.stringify({ name: 'Proxied Updated', pages: [{ id: 'p1', name: 'P1', children: [] }] })
+      );
+      assert.equal(proxyPut.status, 200);
+
+      const getUpdated = await sendHttpReq(crPort, 'GET', `/api/files/${createdId}`, {
+        host: RUN_HOST,
+      });
+      assert.equal(getUpdated.status, 200);
+      assert.equal(JSON.parse(getUpdated.body).name, 'Proxied Updated');
+
+      const proxyDup = await sendHttpReq(
+        crPort,
+        'POST',
+        `/api/files/${createdId}/duplicate`,
+        proxyHeaders,
+        '{}'
+      );
+      assert.equal(proxyDup.status, 201);
+      const dupId = JSON.parse(proxyDup.body).id;
+      assert.notEqual(dupId, createdId);
+
+      const proxyImport = await sendHttpReq(
+        crPort,
+        'POST',
+        '/api/import',
+        {
+          host: RUN_HOST,
+          origin: 'http://127.0.0.1:8080',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/octet-stream',
+          'x-file-name': 'proxy-import.svg',
+        },
+        '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="5" height="5"/></svg>'
+      );
+      assert.equal(proxyImport.status, 201);
+      const importedId = JSON.parse(proxyImport.body).id;
+
+      const listBeforeDelete = await sendHttpReq(crPort, 'GET', '/api/files', { host: RUN_HOST });
+      assert.equal(JSON.parse(listBeforeDelete.body).files.length, 3);
+
+      const proxyIpv6Delete = await sendHttpReq(crPort, 'DELETE', `/api/files/${createdId}`, {
+        host: RUN_HOST,
+        origin: 'http://[::1]:8080',
+        'sec-fetch-site': 'same-origin',
+      });
+      assert.equal(proxyIpv6Delete.status, 200);
+
+      const getDeleted = await sendHttpReq(crPort, 'GET', `/api/files/${createdId}`, {
+        host: RUN_HOST,
+      });
+      assert.equal(getDeleted.status, 404);
+
+      // Pin every guard condition with negative security cases (all 403 except malformed Host 400)
+      const negativeCases = [
+        {
+          label: 'Sec-Fetch-Site: same-site',
+          headers: { ...proxyHeaders, 'sec-fetch-site': 'same-site' },
+        },
+        {
+          label: 'Sec-Fetch-Site: cross-site',
+          headers: { ...proxyHeaders, 'sec-fetch-site': 'cross-site' },
+        },
+        {
+          label: 'Sec-Fetch-Site: none',
+          headers: { ...proxyHeaders, 'sec-fetch-site': 'none' },
+        },
+        {
+          label: 'duplicate Sec-Fetch-Site',
+          headers: { ...proxyHeaders, 'sec-fetch-site': 'cross-site, same-origin' },
+        },
+        {
+          label: 'missing Sec-Fetch-Site',
+          headers: { host: RUN_HOST, origin: 'http://127.0.0.1:8080', 'content-type': 'application/json' },
+        },
+        {
+          label: 'non-loopback evil Origin',
+          headers: { ...proxyHeaders, origin: 'http://evil.com' },
+        },
+        {
+          label: 'allowlisted *.run.app http Origin (non-loopback)',
+          headers: { ...proxyHeaders, origin: 'http://attacker-xyz.a.run.app' },
+        },
+        {
+          label: 'allowlisted custom domain Origin (non-loopback)',
+          headers: { ...proxyHeaders, origin: 'http://design.example.com' },
+        },
+        {
+          label: 'custom domain Host with loopback Origin',
+          headers: { ...proxyHeaders, host: 'design.example.com' },
+        },
+        {
+          label: 'loopback Host port mismatch under trustCloudRun',
+          headers: { ...proxyHeaders, host: '127.0.0.1:8080', origin: 'http://127.0.0.1:3000' },
+        },
+        {
+          label: 'Cloud Run Host with unexpected non-443 port',
+          headers: { ...proxyHeaders, host: `${RUN_HOST}:9999` },
+        },
+        {
+          label: 'trustCloudRun: false even when *.run.app is in allowedHosts',
+          port: noTrustPort,
+          headers: proxyHeaders,
+        },
+        {
+          label: 'non-http loopback Origin (https://127.0.0.1:8080)',
+          headers: { ...proxyHeaders, origin: 'https://127.0.0.1:8080' },
+        },
+        {
+          label: 'loopback lookalike 127.0.0.2',
+          headers: { ...proxyHeaders, origin: 'http://127.0.0.2:8080' },
+        },
+        {
+          label: 'subdomain localhost lookalike',
+          headers: { ...proxyHeaders, origin: 'http://sub.localhost:8080' },
+        },
+        {
+          label: 'Origin: null',
+          headers: { ...proxyHeaders, origin: 'null' },
+        },
+        {
+          label: 'invalid Origin URL',
+          headers: { ...proxyHeaders, origin: 'not-a-valid-url' },
+        },
+        {
+          label: 'Origin with subpath',
+          headers: { ...proxyHeaders, origin: 'http://127.0.0.1:8080/subpath' },
+        },
+        {
+          label: 'Origin with trailing slash',
+          headers: { ...proxyHeaders, origin: 'http://127.0.0.1:8080/' },
+        },
+        {
+          label: 'Origin with query',
+          headers: { ...proxyHeaders, origin: 'http://127.0.0.1:8080?x=1' },
+        },
+        {
+          label: 'Origin with hash',
+          headers: { ...proxyHeaders, origin: 'http://127.0.0.1:8080#x' },
+        },
+        {
+          label: 'Origin with user:pass',
+          headers: { ...proxyHeaders, origin: 'http://u:p@127.0.0.1:8080' },
+        },
+        {
+          label: 'Origin with user@',
+          headers: { ...proxyHeaders, origin: 'http://u@127.0.0.1:8080' },
+        },
+        {
+          label: 'Origin with shorthand IPv4 127.1',
+          headers: { ...proxyHeaders, origin: 'http://127.1:8080' },
+        },
+        {
+          label: 'Origin with port 0',
+          headers: { ...proxyHeaders, origin: 'http://127.0.0.1:0' },
+        },
+      ];
+
+      for (const tc of negativeCases) {
+        const res = await sendHttpReq(
+          tc.port || crPort,
+          'POST',
+          '/api/files',
+          tc.headers,
+          JSON.stringify({ name: 'Blocked' })
+        );
+        assert.equal(res.status, 403, `Expected 403 for ${tc.label}, got ${res.status}`);
+      }
+
+      // Malformed Host with userinfo must be rejected with 400
+      const malformedHost = await sendHttpReq(
+        crPort,
+        'POST',
+        '/api/files',
+        { ...proxyHeaders, host: `evil@${RUN_HOST}` },
+        JSON.stringify({ name: 'Blocked' })
+      );
+      assert.equal(malformedHost.status, 400);
+
+      // HOST env var hostname is local but MUST NOT qualify as a loopback proxy origin
+      process.env.HOST = '192.168.7.7';
+      const envHostRes = await sendHttpReq(
+        crPort,
+        'POST',
+        '/api/files',
+        { ...proxyHeaders, origin: 'http://192.168.7.7:8080' },
+        JSON.stringify({ name: 'Blocked Env Host' })
+      );
+      assert.equal(envHostRes.status, 403);
+
+      // Same-site proxy requests must be blocked on all remaining write endpoints too
+      for (const [m, p] of [
+        ['POST', `/api/files/${dupId}/duplicate`],
+        ['POST', '/api/import'],
+        ['PUT', `/api/files/${dupId}`],
+        ['DELETE', `/api/files/${importedId}`],
+      ]) {
+        const r = await sendHttpReq(
+          crPort,
+          m,
+          p,
+          { ...proxyHeaders, 'sec-fetch-site': 'same-site' },
+          '{}'
+        );
+        assert.equal(r.status, 403, `Expected 403 on ${m} ${p} for same-site`);
+      }
+
+      // Ensure none of the blocked writes created or deleted stored files
+      const listAfterBlocked = await sendHttpReq(crPort, 'GET', '/api/files', { host: RUN_HOST });
+      assert.equal(JSON.parse(listAfterBlocked.body).files.length, 2);
+    } finally {
+      if (prevHostEnv === undefined) delete process.env.HOST;
+      else process.env.HOST = prevHostEnv;
+      await new Promise((resolve) => crServer.close(resolve));
+      await new Promise((resolve) => noTrustServer.close(resolve));
+      await fs.rm(crTmpDir, { recursive: true, force: true });
+      await fs.rm(noTrustTmpDir, { recursive: true, force: true });
     }
   });
 });
